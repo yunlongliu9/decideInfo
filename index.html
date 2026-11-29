@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DecideInfo · 个人信息筛选台</title>
+<style>
+:root{font:16px/1.55 system-ui,sans-serif;color:#171e31;background:#f1f4fa;--ink:#141d33;--brand:#2849cf;--line:#dbe2ee}
+*{box-sizing:border-box}body{margin:0}header{background:#141d33;color:white;padding:22px max(5vw,18px);display:flex;align-items:center;gap:12px;font-weight:750;letter-spacing:.02em}header span{color:#14233a;background:#82f0d6;border-radius:8px;padding:3px 9px}main{max-width:1180px;margin:auto;padding:40px 22px 60px}.hero{padding:4px 0 26px}h1{font-size:clamp(2rem,6vw,3.35rem);line-height:1.15;letter-spacing:-.05em;margin:0 0 12px}h2{margin:0 0 8px;font-size:1.35rem}h3{margin:8px 0}p{margin:0 0 14px}.muted{color:#4e5b74}.grid{display:grid;grid-template-columns:minmax(270px,.85fr) minmax(0,1.6fr);gap:18px;align-items:start}.card{background:white;border:1px solid var(--line);border-radius:16px;padding:23px;box-shadow:0 6px 19px #23345e08}input,select,textarea,button{font:inherit}input,select,textarea{width:100%;border:1px solid #bfcce0;border-radius:9px;padding:9px 11px;background:#fbfcff;color:var(--ink)}textarea{min-height:190px;resize:vertical}label{display:block;font-weight:650;margin:10px 0 5px}.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0}button{border:1px solid #bfcce0;border-radius:8px;padding:8px 12px;background:#fff;color:var(--ink);cursor:pointer;font-weight:650}button:hover{background:#edf2ff}button.primary,button[aria-pressed=true]{background:var(--brand);color:white;border-color:var(--brand)}button.primary:hover{background:#203bac}button:disabled{opacity:.55;cursor:wait}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible{outline:3px solid #5674ff;outline-offset:2px}ul{padding:0;list-style:none}li{display:flex;align-items:center;gap:8px;justify-content:space-between;border-top:1px solid var(--line);padding:8px 0;overflow-wrap:anywhere}li button{padding:3px 8px;font-size:.88rem;flex-shrink:0}#results{margin-top:18px}article{border-top:1px solid var(--line);padding:18px 0 5px;overflow-wrap:anywhere}.tag{display:inline-block;font-size:.9rem;border-radius:7px;padding:3px 8px;background:#eef2fa;color:#273654}.tag[data-verdict="值得行动"]{background:#c9f7e8;color:#0a4a37}.tag[data-verdict="值得关注"]{background:#e1e8ff;color:#2544a8}.tag[data-verdict="信息不足"]{background:#fff0c9;color:#665020}summary{cursor:pointer}pre{white-space:pre-wrap;font:inherit}#status{color:#9b281d;white-space:pre-wrap}[hidden]{display:none!important}@media(max-width:720px){.grid{grid-template-columns:1fr}main{padding-top:28px}}
+</style>
+</head>
+<body>
+<header><span>DI</span> DecideInfo</header>
+<main>
+<section class="hero"><h1>个人信息筛选台</h1><p class="muted">根据你的目标和时间预算，判断哪些信息值得行动。</p></section>
+<div class="grid">
+<section class="card">
+<h2>人物画像</h2>
+<form id="create">
+<label for="name">新建人物文件夹</label>
+<input id="name" maxlength="80" required placeholder="例如：刘云龙">
+<div class="row"><button>新建</button><button id="demo" type="button">加载示例</button></div>
+</form>
+<label for="profiles">选择人物</label><select id="profiles"></select>
+<label for="files">上传 Markdown 画像</label><input type="file" id="files" accept=".md,.markdown" multiple>
+<ul id="documents"></ul>
+<p class="muted">画像保存在当前浏览器。评估时，所选画像和输入会发给配置的模型。</p>
+</section>
+<section class="card">
+<h2>评估信息</h2>
+<div class="row" aria-label="评估模式"><button id="single" aria-pressed="true">单条</button><button id="batch" aria-pressed="false">批量</button></div>
+<form id="analyze">
+<div id="entries"></div>
+<p id="hint" class="muted"></p>
+<div class="row"><button type="button" id="add" hidden>添加一条</button><button class="primary" id="submit">开始 AI 评估</button></div>
+</form>
+<p id="status" role="status"></p>
+</section>
+</div>
+<section id="results" class="card" hidden>
+<h2>评估结果</h2>
+<p id="reportSummary" class="muted"></p>
+<div class="row"><button id="pptx" class="primary">下载 PowerPoint</button><button id="md">下载完整 Markdown</button></div>
+<div id="report" aria-live="polite"></div>
+</section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const storageKey = 'decideinfo-profiles-v1';
+let profiles = JSON.parse(localStorage.getItem(storageKey) || '[]');
+let active = profiles[0]?.name || '';
+let mode = 'single';
+let report;
+const status = value => { $('status').textContent = value; };
+const selected = () => profiles.find(profile => profile.name === active);
+function persist(next) {
+  localStorage.setItem(storageKey, JSON.stringify(next));
+  profiles = next;
+}
+function element(tag, content) {
+  const node = document.createElement(tag);
+  node.textContent = content;
+  return node;
+}
+function refreshProfiles() {
+  $('profiles').replaceChildren(...profiles.map(profile => new Option(profile.name)));
+  if (!profiles.length) $('profiles').append(new Option('请先新建人物或加载示例', ''));
+  $('profiles').value = active;
+  $('files').disabled = !selected();
+  $('documents').replaceChildren();
+  for (const doc of selected()?.docs || []) {
+    const row = element('li', '');
+    const remove = element('button', '移除');
+    remove.setAttribute('aria-label', '移除 ' + doc.name);
+    remove.onclick = () => {
+      try {
+        persist(profiles.map(profile => profile.name === active
+          ? {...profile, docs: profile.docs.filter(file => file !== doc)} : profile));
+        refreshProfiles();
+      } catch (error) { status(error.message); }
+    };
+    row.append(element('span', doc.name), remove);
+    $('documents').append(row);
+  }
+}
+$('create').onsubmit = event => {
+  event.preventDefault();
+  const name = $('name').value.trim();
+  if (!name) return;
+  try {
+    if (!profiles.some(profile => profile.name === name)) persist([...profiles, {name, docs: []}]);
+    active = name;
+    $('name').value = '';
+    refreshProfiles();
+    status('');
+  } catch (error) { status(error.message); }
+};
+$('profiles').onchange = event => { active = event.target.value; refreshProfiles(); };
+$('files').onchange = async event => {
+  const name = active;
+  try {
+    const imports = await Promise.all(Array.from(event.target.files, async file => {
+      if (!/\.(md|markdown)$/i.test(file.name) || file.size > 240000) throw Error('请选择有效的 Markdown 文件，单个文件最大 240 KB。');
+      const content = await file.text();
+      if (!content.trim()) throw Error(file.name + ' 是空文档。');
+      return {name: file.name, content};
+    }));
+    const next = profiles.map(profile => {
+      if (profile.name !== name) return profile;
+      const docs = [...new Map([...profile.docs, ...imports].map(doc => [doc.name, doc])).values()];
+      if (docs.length > 30 || docs.reduce((total, doc) => total + doc.content.length, 0) > 60000)
+        throw Error('每个人物最多保存 30 份文档，总字数最多 60,000。');
+      return {...profile, docs};
+    });
+    persist(next);
+    refreshProfiles();
+    status('');
+  } catch (error) { status(error.message); }
+  finally { event.target.value = ''; }
+};
+
+const drafts = {single: [''], batch: ['']};
+function saveDraft() {
+  drafts[mode] = [...$('entries').querySelectorAll('textarea')].map(input => input.value);
+}
+function drawEntries() {
+  $('entries').replaceChildren();
+  for (const [index, value] of drafts[mode].entries()) {
+    const label = element('label', mode === 'single' ? '原始信息' : '信息 ' + (index + 1));
+    label.htmlFor = 'entry-' + index;
+    const input = element('textarea', '');
+    input.id = label.htmlFor;
+    input.value = value;
+    input.placeholder = '粘贴正文，可附上来源链接、时间、费用等信息';
+    input.rows = 5;
+    $('entries').append(label, input);
+  }
+  $('hint').textContent = mode === 'batch'
+    ? '每个输入框填写一条，也可用单独一行 --- 分隔多条信息。每批最多 20 条。' : '';
+  $('add').hidden = mode === 'single';
+  $('add').disabled = drafts[mode].length >= 20;
+  for (const value of ['single', 'batch']) $(value).setAttribute('aria-pressed', value === mode);
+}
+for (const target of ['single', 'batch']) $(target).onclick = () => {
+  saveDraft();
+  mode = target;
+  drawEntries();
+};
+$('add').onclick = () => {
+  saveDraft();
+  drafts.batch.push('');
+  drawEntries();
+  $('entries').lastElementChild.focus();
+};
+$('demo').onclick = () => {
+  const name = '示例人物';
+  try {
+    if (!profiles.some(profile => profile.name === name)) persist([...profiles, {
+      name, docs: [{name: '画像.md', content: '# 近期目标\n用 Python 做实用的 AI 工具，优先参加有实操的线上活动。\n# 时间与预算\n周六下午有空，单场预算 100 元。'}]
+    }]);
+    active = name;
+    refreshProfiles();
+    saveDraft();
+    mode = 'batch';
+    if (drafts.batch.every(value => !value.trim())) drafts.batch = [
+      '周六下午线上 Python 工作坊，学员将制作一个 AI 文档搜索工具。费用 59 元，需提前报名。',
+      '周六上午线下摄影分享会，门票 180 元。',
+      '有一场 AI 交流会，活动日期、地点、费用均未提供。'
+    ];
+    drawEntries();
+    status('');
+  } catch (error) { status(error.message); }
+};
+
+async function post(path, data) {
+  const response = await fetch(path, {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
+  });
+  if (!response.ok) {
+    const detail = await response.json().catch(() => ({}));
+    throw Error(detail.error || '请求失败，请重试。');
+  }
+  return response;
+}
+function showReport() {
+  const counts = ['值得行动', '值得关注', '信息不足', '暂时跳过'].map(verdict =>
+    verdict + ' ' + report.items.filter(item => item.verdict === verdict).length);
+  $('reportSummary').textContent = report.name + ' · ' + counts.join(' · ');
+  $('report').replaceChildren(...report.items.map(item => {
+    const card = element('article', '');
+    const tag = element('span', item.verdict);
+    tag.className = 'tag';
+    tag.dataset.verdict = item.verdict;
+    card.append(tag, element('h3', item.title), element('p', item.summary));
+    for (const [key, label] of [['reason', '判断理由'], ['evidence', '画像依据'], ['next_step', '下一步'], ['missing', '待核实']]) {
+      const detail = element('p', '');
+      detail.append(element('strong', label + '：'), document.createTextNode(item[key]));
+      card.append(detail);
+    }
+    const source = element('details', '');
+    source.append(element('summary', '原始信息'), element('pre', item.source));
+    card.append(source);
+    return card;
+  }));
+  $('results').hidden = false;
+  $('results').scrollIntoView({block: 'start'});
+}
+$('analyze').onsubmit = async event => {
+  event.preventDefault();
+  saveDraft();
+  const profile = selected();
+  const entries = (mode === 'batch'
+    ? drafts.batch.flatMap(value => value.split(/^\s*---[ \t]*$/m))
+    : drafts.single).map(value => value.trim()).filter(Boolean);
+  if (!profile?.docs.length) { status('请先上传至少一份人物画像。'); return; }
+  if (!entries.length || entries.length > 20) { status('请填写 1–20 条信息。'); return; }
+  $('submit').disabled = true;
+  status('正在评估…');
+  try {
+    report = await (await post('/analyze', {name: profile.name, documents: profile.docs.map(doc => doc.content), entries})).json();
+    showReport();
+    status('');
+  } catch (error) { status(error.message); }
+  finally { $('submit').disabled = false; }
+};
+for (const extension of ['md', 'pptx']) $(extension).onclick = async () => {
+  $(extension).disabled = true;
+  try {
+    const output = await (await post('/report.' + extension, report)).blob();
+    const url = URL.createObjectURL(output);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'decideinfo.' + extension;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 3000);
+  } catch (error) { status(error.message); }
+  finally { $(extension).disabled = false; }
+};
+refreshProfiles();
+drawEntries();
+</script>
+</body>
+</html>
