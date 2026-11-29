@@ -75,6 +75,22 @@ def ask_model(messages, schema):
     except urllib.error.HTTPError as error:
         if provider == 'ollama' and error.code == 404:
             raise ValueError(f'Ollama 找不到模型。请运行 ollama pull {model}。') from None
+        if provider == 'ollama':
+            detail = ''
+            try:
+                with error:
+                    message = json.loads(error.read(8192)).get('error')
+                if isinstance(message, str):
+                    detail = ' '.join(message.split())[:500]
+            except (AttributeError, OSError, ValueError):
+                pass
+            if detail:
+                hint = ''
+                if any(term in detail.lower() for term in (
+                    'out of memory', 'more system memory', 'insufficient memory', 'cannot allocate memory'
+                )):
+                    hint = ' 可先关闭占用内存的应用，或改用较小的 qwen3:1.7b 模型。'
+                raise ValueError(f'Ollama 推理失败（HTTP {error.code}）：{detail}{hint}') from None
         raise ValueError(f'模型服务返回 HTTP {error.code}。请检查模型配置后重试。') from None
     except urllib.error.URLError:
         if provider == 'ollama':
