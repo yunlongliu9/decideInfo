@@ -5,3 +5,5 @@ profiles/*
 !profiles/示例/
 profiles/示例/*
 !profiles/示例/画像.md
+
+.decideinfo/
