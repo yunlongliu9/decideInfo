@@ -32,6 +32,7 @@
 </section>
 <section class="card">
 <h2>评估信息</h2>
+<div class="row"><span id="modelStatus" class="muted" role="status"></span><button type="button" id="checkModel">重新检测模型</button></div>
 <div class="row" aria-label="评估模式"><button id="single" aria-pressed="true">单条</button><button id="batch" aria-pressed="false">批量</button></div>
 <form id="analyze">
 <div id="entries"></div>
@@ -85,6 +86,14 @@ function element(tag, content) {
   node.textContent = content;
   return node;
 }
+function displayFilename(name) {
+  try {
+    const decoded = decodeURIComponent(name);
+    return /[\\/\u0000-\u001f]/.test(decoded) ? name : decoded;
+  } catch {
+    return name;
+  }
+}
 function refreshProfiles() {
   $('profiles').replaceChildren(...profiles.map(profile => new Option(profile.name)));
   if (!profiles.length) $('profiles').append(new Option('请先新建人物或加载示例', ''));
@@ -93,12 +102,12 @@ function refreshProfiles() {
   for (const doc of selected()?.docs || []) {
     const row = element('li', '');
     const remove = element('button', '移除');
-    remove.setAttribute('aria-label', '移除 ' + doc.name);
+    remove.setAttribute('aria-label', '移除 ' + displayFilename(doc.name));
     remove.onclick = () => editProfile(async () => {
       await changeProfile('remove', active, {filename: doc.name});
-      profileStatus('已移除 ' + doc.name);
+      profileStatus('已移除 ' + displayFilename(doc.name));
     });
-    row.append(element('span', doc.name + ' · ' + doc.chars.toLocaleString() + ' 字'), remove);
+    row.append(element('span', displayFilename(doc.name) + ' · ' + doc.chars.toLocaleString('zh-CN') + ' 字'), remove);
     $('documents').append(row);
   }
   syncProfileControls();
@@ -258,6 +267,21 @@ for (const extension of ['md', 'pptx']) $(extension).onclick = async () => {
   } catch (error) { status(error.message); }
   finally { $(extension).disabled = false; }
 };
+async function checkModel() {
+  $('checkModel').disabled = true;
+  $('modelStatus').textContent = '正在检测模型…';
+  try {
+    const response = await fetch('/model-status');
+    if (!response.ok) throw Error();
+    $('modelStatus').textContent = (await response.json()).message;
+  } catch {
+    $('modelStatus').textContent = '无法读取模型状态，请确认网站后台正在运行。';
+  } finally {
+    $('checkModel').disabled = false;
+  }
+}
+$('checkModel').onclick = checkModel;
+checkModel();
 drawEntries();
 editProfile(async () => {
   const response = await fetch('/profiles');
