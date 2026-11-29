@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import sqlite3
+from contextlib import contextmanager
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -201,6 +203,77 @@ def presentation(name, items):
     return output.getvalue()
 
 
+
+@contextmanager
+def profile_db():
+    directory = Path(os.getenv('DECIDEINFO_DATA_DIR', str(ROOT / '.decideinfo')))
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    db = sqlite3.connect(directory / 'profiles.sqlite3')
+    try:
+        with db:
+            db.execute('CREATE TABLE IF NOT EXISTS people (name TEXT PRIMARY KEY)')
+            db.execute('''CREATE TABLE IF NOT EXISTS documents (
+                person TEXT NOT NULL, name TEXT NOT NULL, content TEXT NOT NULL,
+                PRIMARY KEY (person, name))''')
+            yield db
+    finally:
+        db.close()
+
+
+def list_profiles():
+    with profile_db() as db:
+        rows = db.execute('''SELECT people.name, documents.name, length(documents.content)
+            FROM people LEFT JOIN documents ON people.name = documents.person
+            ORDER BY people.name, documents.name''').fetchall()
+    people = {}
+    for person, filename, chars in rows:
+        docs = people.setdefault(person, [])
+        if filename is not None:
+            docs.append({'name': filename, 'chars': chars})
+    return [{'name': name, 'docs': docs} for name, docs in people.items()]
+
+
+def change_profile(name, body):
+    action = body['action']
+    if action not in ('create', 'upload', 'remove', 'import', 'demo'):
+        raise ValueError('未知的人物画像操作。')
+    docs = []
+    if action in ('upload', 'import'):
+        docs = body['docs']
+        if not isinstance(docs, list) or len(docs) > 30 or (action == 'upload' and not docs):
+            raise ValueError('请选择 Markdown 文件，每人最多 30 份。')
+    if action == 'demo':
+        docs = [{'name': '画像.md', 'content':
+                 (ROOT / 'profiles' / '示例' / '画像.md').read_text(encoding='utf-8')}]
+    for doc in docs:
+        filename, content = doc['name'], doc['content']
+        if (not isinstance(filename, str) or not 0 < len(filename) <= 255
+                or any(char in filename for char in ('/', '\\', '\0'))
+                or not filename.lower().endswith(('.md', '.markdown'))):
+            raise ValueError('请选择有效的 Markdown 文件。')
+        if not isinstance(content, str) or not content.strip() or '\0' in content:
+            raise ValueError('Markdown 文件须包含有效文本。')
+
+    with profile_db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if action in ('create', 'import', 'demo'):
+            db.execute('INSERT OR IGNORE INTO people (name) VALUES (?)', (name,))
+        if not db.execute('SELECT 1 FROM people WHERE name = ?', (name,)).fetchone():
+            raise ValueError('请先新建人物。')
+        if action == 'remove':
+            db.execute('DELETE FROM documents WHERE person = ? AND name = ?', (name, body['filename']))
+        for doc in docs:
+            conflict = ('DO UPDATE SET content = excluded.content' if action == 'upload' else 'DO NOTHING')
+            db.execute('INSERT INTO documents (person, name, content) VALUES (?, ?, ?) '
+                       'ON CONFLICT (person, name) ' + conflict,
+                       (name, doc['name'], doc['content']))
+        count, chars = db.execute('SELECT count(*), coalesce(sum(length(content)), 0) '
+                                  'FROM documents WHERE person = ?', (name,)).fetchone()
+        if count > 30 or chars > MAX_PROFILE_CHARS:
+            raise ValueError('每个人物最多保存 30 份文档，合计最多 150,000 字。')
+    return list_profiles()
+
+
 class Handler(BaseHTTPRequestHandler):
     def reply(self, data, mime, status=200, filename=None):
         self.send_response(status)
@@ -217,6 +290,12 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(json.dumps(value, ensure_ascii=False).encode(), 'application/json', status)
 
     def do_GET(self):
+        if self.path == '/profiles':
+            try:
+                self.json_reply(list_profiles())
+            except (OSError, sqlite3.Error):
+                self.json_reply({'error': '画像存储暂时不可用，请检查数据目录。'}, 500)
+            return
         if self.path != '/':
             self.send_error(404)
             return
@@ -231,8 +310,16 @@ class Handler(BaseHTTPRequestHandler):
             name = body['name']
             if not isinstance(name, str) or not 0 < len(name.strip()) <= 80:
                 raise ValueError('画像名称须为 1–80 个字符。')
-            if self.path == '/analyze':
-                docs, entries = body['documents'], body['entries']
+            name = name.strip()
+            if self.path == '/profiles':
+                self.json_reply(change_profile(name, body))
+            elif self.path == '/analyze':
+                with profile_db() as db:
+                    docs = [content for (content,) in db.execute(
+                        'SELECT content FROM documents WHERE person = ? ORDER BY name', (name,))]
+                if not docs:
+                    raise ValueError('请先上传并保存至少一份人物画像。')
+                entries = body['entries']
                 for values, limit, max_chars in ((docs, 30, MAX_PROFILE_CHARS), (entries, 20, 60_000)):
                     if (not isinstance(values, list) or not 0 < len(values) <= limit
                             or any(not isinstance(v, str) or not v.strip() for v in values)
@@ -255,6 +342,8 @@ class Handler(BaseHTTPRequestHandler):
                                filename='decideinfo.pptx')
             else:
                 self.send_error(404)
+        except (OSError, sqlite3.Error):
+            self.json_reply({'error': '画像存储暂时不可用，请检查数据目录。'}, 500)
         except (ValueError, KeyError, TypeError) as error:
             self.json_reply({'error': str(error) if type(error) is ValueError else '请求格式有误。'}, 400)
 
