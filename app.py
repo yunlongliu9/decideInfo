@@ -22,12 +22,35 @@ FIELDS = ('title', 'verdict', 'summary', 'reason', 'evidence', 'next_step', 'mis
 MAX_PROFILE_CHARS = 150_000
 
 
+def ollama_settings():
+    return (os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/'),
+            os.getenv('OLLAMA_MODEL', 'qwen3:4b'))
+
+
+def model_status():
+    provider = os.getenv('DECIDEINFO_PROVIDER', 'ollama').strip().lower()
+    if provider == 'openai':
+        return {'message': '已配置云端 OpenAI。' if os.getenv('OPENAI_API_KEY')
+                else '云端 OpenAI 缺少 OPENAI_API_KEY。'}
+    if provider != 'ollama':
+        return {'message': 'DECIDEINFO_PROVIDER 须设为 ollama 或 openai。'}
+    base, model = ollama_settings()
+    try:
+        with urllib.request.urlopen(base + '/api/tags', timeout=3) as response:
+            installed = {entry['name'] for entry in json.load(response)['models']}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {'message': '网站后台无法连接 Ollama。请在运行网站后台的电脑上打开 Ollama，或运行 ollama serve，然后重新检测。'}
+    if model not in installed and model + ':latest' not in installed:
+        return {'message': f'Ollama 已连接，请先运行 ollama pull {model} 下载模型。'}
+    return {'message': f'Ollama 已连接 · {model} 已下载'}
+
+
 def ask_model(messages, schema):
     provider = os.getenv('DECIDEINFO_PROVIDER', 'ollama').strip().lower()
     headers = {'Content-Type': 'application/json'}
     if provider == 'ollama':
-        model = os.getenv('OLLAMA_MODEL', 'qwen3:4b')
-        url = os.getenv('OLLAMA_BASE_URL', 'http://127.0.0.1:11434').rstrip('/') + '/api/chat'
+        base, model = ollama_settings()
+        url = base + '/api/chat'
         body = {'model': model, 'messages': messages, 'format': schema, 'stream': False,
                 'think': False, 'options': {'temperature': 0, 'num_ctx': 16384}}
         read_answer = lambda response: response['message']['content']
@@ -290,6 +313,9 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(json.dumps(value, ensure_ascii=False).encode(), 'application/json', status)
 
     def do_GET(self):
+        if self.path == '/model-status':
+            self.json_reply(model_status())
+            return
         if self.path == '/profiles':
             try:
                 self.json_reply(list_profiles())
