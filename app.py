@@ -52,7 +52,8 @@ def ask_model(messages, schema):
         base, model = ollama_settings()
         url = base + '/api/chat'
         body = {'model': model, 'messages': messages, 'format': schema, 'stream': False,
-                'think': False, 'options': {'temperature': 0, 'num_ctx': 16384}}
+                'think': False, 'options': {'temperature': 0.7, 'top_p': 0.8, 'top_k': 20,
+                                            'repeat_penalty': 1.1, 'num_ctx': 16384}}
         read_answer = lambda response: response['message']['content']
     elif provider == 'openai':
         key = os.environ.get('OPENAI_API_KEY')
@@ -68,38 +69,43 @@ def ask_model(messages, schema):
         raise ValueError('DECIDEINFO_PROVIDER 须设为 ollama 或 openai。')
 
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=300 if provider == 'ollama' else 90) as response:
-            answer = read_answer(json.load(response))
-        return json.loads(answer)
-    except urllib.error.HTTPError as error:
-        if provider == 'ollama' and error.code == 404:
-            raise ValueError(f'Ollama 找不到模型。请运行 ollama pull {model}。') from None
-        if provider == 'ollama':
-            detail = ''
-            try:
-                with error:
-                    message = json.loads(error.read(8192)).get('error')
-                if isinstance(message, str):
-                    detail = ' '.join(message.split())[:500]
-            except (AttributeError, OSError, ValueError):
-                pass
-            if detail:
-                hint = ''
-                if any(term in detail.lower() for term in (
-                    'out of memory', 'more system memory', 'insufficient memory', 'cannot allocate memory'
-                )):
-                    hint = ' 可先关闭占用内存的应用，或改用较小的 qwen3:1.7b 模型。'
-                raise ValueError(f'Ollama 推理失败（HTTP {error.code}）：{detail}{hint}') from None
-        raise ValueError(f'模型服务返回 HTTP {error.code}。请检查模型配置后重试。') from None
-    except urllib.error.URLError:
-        if provider == 'ollama':
-            raise ValueError('无法连接 Ollama。请先打开 Ollama，或运行 ollama serve。') from None
-        raise ValueError('无法连接 OpenAI。请检查网络及模型服务地址。') from None
-    except TimeoutError:
-        raise ValueError('模型评估超时。请减少本批条目后重试。') from None
-    except (OSError, KeyError, IndexError, TypeError, ValueError):
-        raise ValueError('模型服务未返回完整结果。请检查服务端模型配置，或减少条目后重试。') from None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=300 if provider == 'ollama' else 90) as response:
+                answer = read_answer(json.load(response))
+            return json.loads(answer)
+        except urllib.error.HTTPError as error:
+            if provider == 'ollama' and error.code == 404:
+                raise ValueError(f'Ollama 找不到模型。请运行 ollama pull {model}。') from None
+            if provider == 'ollama':
+                detail = ''
+                try:
+                    with error:
+                        message = json.loads(error.read(8192)).get('error')
+                    if isinstance(message, str):
+                        detail = ' '.join(message.split())[:500]
+                except (AttributeError, OSError, ValueError):
+                    pass
+                if attempt == 0 and error.code == 500 and 'token repeat limit reached' in detail.lower():
+                    body['options'].update(temperature=0.85, repeat_penalty=1.2)
+                    req.data = json.dumps(body).encode()
+                    continue
+                if detail:
+                    hint = ''
+                    if any(term in detail.lower() for term in (
+                        'out of memory', 'more system memory', 'insufficient memory', 'cannot allocate memory'
+                    )):
+                        hint = ' 可先关闭占用内存的应用，或改用较小的 qwen3:1.7b 模型。'
+                    raise ValueError(f'Ollama 推理失败（HTTP {error.code}）：{detail}{hint}') from None
+            raise ValueError(f'模型服务返回 HTTP {error.code}。请检查模型配置后重试。') from None
+        except urllib.error.URLError:
+            if provider == 'ollama':
+                raise ValueError('无法连接 Ollama。请先打开 Ollama，或运行 ollama serve。') from None
+            raise ValueError('无法连接 OpenAI。请检查网络及模型服务地址。') from None
+        except TimeoutError:
+            raise ValueError('模型评估超时。请减少本批条目后重试。') from None
+        except (OSError, KeyError, IndexError, TypeError, ValueError):
+            raise ValueError('模型服务未返回完整结果。请检查服务端模型配置，或减少条目后重试。') from None
 
 
 def profile_evidence(documents, entries):
