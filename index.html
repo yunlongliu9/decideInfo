@@ -22,7 +22,7 @@
 <div class="row"><button>新建</button><button id="demo" type="button">加载示例</button></div>
 </form>
 <label for="profiles">选择人物</label><select id="profiles"></select>
-<label for="files">上传 Markdown 画像</label><input type="file" id="files" accept=".md,.markdown" multiple>
+<label for="files">上传 Markdown 画像（最多 15 万字）</label><input type="file" id="files" accept=".md,.markdown" multiple>
 <ul id="documents"></ul>
 <p class="muted">画像保存在当前浏览器。默认由本机 Ollama 评估。若启用云端模型，所选画像和本批信息会发给该服务。</p>
 </section>
@@ -100,7 +100,7 @@ $('files').onchange = async event => {
   const name = active;
   try {
     const imports = await Promise.all(Array.from(event.target.files, async file => {
-      if (!/\.(md|markdown)$/i.test(file.name) || file.size > 240000) throw Error('请选择有效的 Markdown 文件，单个文件最大 240 KB。');
+      if (!/\.(md|markdown)$/i.test(file.name) || file.size > 600003) throw Error('请选择有效的 Markdown 文件，单个文件最多 600 KB。');
       const content = await file.text();
       if (!content.trim()) throw Error(file.name + ' 是空文档。');
       return {name: file.name, content};
@@ -108,8 +108,8 @@ $('files').onchange = async event => {
     const next = profiles.map(profile => {
       if (profile.name !== name) return profile;
       const docs = [...new Map([...profile.docs, ...imports].map(doc => [doc.name, doc])).values()];
-      if (docs.length > 30 || docs.reduce((total, doc) => total + doc.content.length, 0) > 60000)
-        throw Error('每个人物最多保存 30 份文档，总字数最多 60,000。');
+      if (docs.length > 30 || docs.reduce((total, doc) => total + [...doc.content].length, 0) > 150000)
+        throw Error('每个人物最多保存 30 份文档，总字数最多 150,000。');
       return {...profile, docs};
     });
     persist(next);
@@ -215,7 +215,7 @@ $('analyze').onsubmit = async event => {
   if (!profile?.docs.length) { status('请先上传至少一份人物画像。'); return; }
   if (!entries.length || entries.length > 20) { status('请填写 1–20 条信息。'); return; }
   $('submit').disabled = true;
-  status('正在评估…');
+  status('正在评估…长画像会分段处理，可能需要几分钟。');
   try {
     report = await (await post('/analyze', {name: profile.name, documents: profile.docs.map(doc => doc.content), entries})).json();
     showReport();
