@@ -22,9 +22,13 @@
 <div class="row"><button>新建</button><button id="demo" type="button">加载示例</button></div>
 </form>
 <label for="profiles">选择人物</label><select id="profiles"></select>
+<form id="upload">
 <label for="files">上传 Markdown 画像（最多 15 万字）</label><input type="file" id="files" accept=".md,.markdown" multiple>
+<div class="row"><button id="saveFiles" class="primary" disabled>上传并保存</button></div>
+</form>
+<p id="profileStatus" role="status"></p>
 <ul id="documents"></ul>
-<p class="muted">画像保存在当前浏览器。默认由本机 Ollama 评估。若启用云端模型，所选画像和本批信息会发给该服务。</p>
+<p class="muted">画像保存在后台，重新打开网站即可使用。同名文件上传后会更新。默认由本机 Ollama 评估。若启用云端模型，所选画像和本批信息会发给该服务。</p>
 </section>
 <section class="card">
 <h2>评估信息</h2>
@@ -47,15 +51,34 @@
 <script>
 const $ = id => document.getElementById(id);
 const storageKey = 'decideinfo-profiles-v1';
-let profiles = JSON.parse(localStorage.getItem(storageKey) || '[]');
-let active = profiles[0]?.name || '';
+let profiles = [];
+let active = '';
+let profileBusy = false;
 let mode = 'single';
 let report;
 const status = value => { $('status').textContent = value; };
 const selected = () => profiles.find(profile => profile.name === active);
-function persist(next) {
-  localStorage.setItem(storageKey, JSON.stringify(next));
-  profiles = next;
+const profileStatus = value => { $('profileStatus').textContent = value; };
+async function changeProfile(action, name, fields = {}) {
+  profiles = await (await post('/profiles', {action, name, ...fields})).json();
+}
+function syncProfileControls() {
+  for (const control of document.querySelectorAll('#create button, #documents button'))
+    control.disabled = profileBusy;
+  $('profiles').disabled = profileBusy;
+  $('files').disabled = profileBusy || !selected();
+  $('saveFiles').disabled = $('files').disabled || !$('files').files.length;
+}
+async function editProfile(task) {
+  if (profileBusy) return;
+  profileBusy = true;
+  syncProfileControls();
+  try { await task(); }
+  catch (error) { profileStatus(error.message); }
+  finally {
+    profileBusy = false;
+    refreshProfiles();
+  }
 }
 function element(tag, content) {
   const node = document.createElement(tag);
@@ -66,57 +89,60 @@ function refreshProfiles() {
   $('profiles').replaceChildren(...profiles.map(profile => new Option(profile.name)));
   if (!profiles.length) $('profiles').append(new Option('请先新建人物或加载示例', ''));
   $('profiles').value = active;
-  $('files').disabled = !selected();
   $('documents').replaceChildren();
   for (const doc of selected()?.docs || []) {
     const row = element('li', '');
     const remove = element('button', '移除');
     remove.setAttribute('aria-label', '移除 ' + doc.name);
-    remove.onclick = () => {
-      try {
-        persist(profiles.map(profile => profile.name === active
-          ? {...profile, docs: profile.docs.filter(file => file !== doc)} : profile));
-        refreshProfiles();
-      } catch (error) { status(error.message); }
-    };
-    row.append(element('span', doc.name), remove);
+    remove.onclick = () => editProfile(async () => {
+      await changeProfile('remove', active, {filename: doc.name});
+      profileStatus('已移除 ' + doc.name);
+    });
+    row.append(element('span', doc.name + ' · ' + doc.chars.toLocaleString() + ' 字'), remove);
     $('documents').append(row);
   }
+  syncProfileControls();
 }
 $('create').onsubmit = event => {
   event.preventDefault();
   const name = $('name').value.trim();
   if (!name) return;
-  try {
-    if (!profiles.some(profile => profile.name === name)) persist([...profiles, {name, docs: []}]);
+  editProfile(async () => {
+    await changeProfile('create', name);
     active = name;
     $('name').value = '';
-    refreshProfiles();
-    status('');
-  } catch (error) { status(error.message); }
+    $('files').value = '';
+    profileStatus('已选中「' + name + '」，可以上传 Markdown。');
+  });
 };
-$('profiles').onchange = event => { active = event.target.value; refreshProfiles(); };
-$('files').onchange = async event => {
-  const name = active;
-  try {
-    const imports = await Promise.all(Array.from(event.target.files, async file => {
-      if (!/\.(md|markdown)$/i.test(file.name) || file.size > 600003) throw Error('请选择有效的 Markdown 文件，单个文件最多 600 KB。');
+$('profiles').onchange = event => {
+  active = event.target.value;
+  $('files').value = '';
+  profileStatus('');
+  refreshProfiles();
+};
+$('files').onchange = syncProfileControls;
+$('upload').onsubmit = event => {
+  event.preventDefault();
+  const files = Array.from($('files').files);
+  if (!selected() || !files.length) return;
+  editProfile(async () => {
+    if (files.length > 30) throw Error('每个人物最多保存 30 份文档。');
+    const docs = await Promise.all(files.map(async file => {
+      if (!/\.(md|markdown)$/i.test(file.name) || file.size > 600003)
+        throw Error('请选择有效的 Markdown 文件，单个文件最多 600 KB。');
       const content = await file.text();
       if (!content.trim()) throw Error(file.name + ' 是空文档。');
       return {name: file.name, content};
     }));
-    const next = profiles.map(profile => {
-      if (profile.name !== name) return profile;
-      const docs = [...new Map([...profile.docs, ...imports].map(doc => [doc.name, doc])).values()];
-      if (docs.length > 30 || docs.reduce((total, doc) => total + [...doc.content].length, 0) > 150000)
-        throw Error('每个人物最多保存 30 份文档，总字数最多 150,000。');
-      return {...profile, docs};
-    });
-    persist(next);
-    refreshProfiles();
-    status('');
-  } catch (error) { status(error.message); }
-  finally { event.target.value = ''; }
+    const lengths = new Map(selected().docs.map(doc => [doc.name, doc.chars]));
+    for (const doc of docs) lengths.set(doc.name, [...doc.content].length);
+    if (lengths.size > 30 || [...lengths.values()].reduce((a, b) => a + b, 0) > 150000)
+      throw Error('每个人物最多保存 30 份文档，合计最多 150,000 字。');
+    await changeProfile('upload', active, {docs});
+    $('files').value = '';
+    profileStatus('已上传并保存 ' + docs.length + ' 份 Markdown。');
+  });
 };
 
 const drafts = {single: [''], batch: ['']};
@@ -152,14 +178,12 @@ $('add').onclick = () => {
   drawEntries();
   $('entries').lastElementChild.focus();
 };
-$('demo').onclick = () => {
-  const name = '示例人物';
-  try {
-    if (!profiles.some(profile => profile.name === name)) persist([...profiles, {
-      name, docs: [{name: '画像.md', content: '# 近期目标\n用 Python 做实用的 AI 工具，优先参加有实操的线上活动。\n# 时间与预算\n周六下午有空，单场预算 100 元。'}]
-    }]);
+$('demo').onclick = () => editProfile(async () => {
+    const name = '示例人物';
+    await changeProfile('demo', name);
     active = name;
-    refreshProfiles();
+    $('files').value = '';
+    profileStatus('已加载示例人物。');
     saveDraft();
     mode = 'batch';
     if (drafts.batch.every(value => !value.trim())) drafts.batch = [
@@ -168,9 +192,7 @@ $('demo').onclick = () => {
       '有一场 AI 交流会，活动日期、地点、费用均未提供。'
     ];
     drawEntries();
-    status('');
-  } catch (error) { status(error.message); }
-};
+});
 
 async function post(path, data) {
   const response = await fetch(path, {
@@ -212,12 +234,12 @@ $('analyze').onsubmit = async event => {
   const entries = (mode === 'batch'
     ? drafts.batch.flatMap(value => value.split(/^\s*---[ \t]*$/m))
     : drafts.single).map(value => value.trim()).filter(Boolean);
-  if (!profile?.docs.length) { status('请先上传至少一份人物画像。'); return; }
+  if (!profile?.docs.length) { status('请先上传并保存至少一份人物画像。'); return; }
   if (!entries.length || entries.length > 20) { status('请填写 1–20 条信息。'); return; }
   $('submit').disabled = true;
   status('正在评估…长画像会分段处理，可能需要几分钟。');
   try {
-    report = await (await post('/analyze', {name: profile.name, documents: profile.docs.map(doc => doc.content), entries})).json();
+    report = await (await post('/analyze', {name: profile.name, entries})).json();
     showReport();
     status('');
   } catch (error) { status(error.message); }
@@ -236,8 +258,25 @@ for (const extension of ['md', 'pptx']) $(extension).onclick = async () => {
   } catch (error) { status(error.message); }
   finally { $(extension).disabled = false; }
 };
-refreshProfiles();
 drawEntries();
+editProfile(async () => {
+  const response = await fetch('/profiles');
+  if (!response.ok) throw Error('无法读取后台画像，请刷新重试。');
+  profiles = await response.json();
+  active = profiles[0]?.name || '';
+  const legacy = JSON.parse(localStorage.getItem(storageKey) || '[]');
+  if (legacy.length) {
+    try {
+      for (const {name, docs} of legacy) await changeProfile('import', name, {docs});
+      localStorage.removeItem(storageKey);
+      active = legacy[0].name;
+      profileStatus('已把原来浏览器里的画像迁移到后台。');
+    } catch (error) {
+      active = profiles[0]?.name || '';
+      profileStatus('旧画像未全部迁移，原浏览器数据已保留。' + error.message);
+    }
+  }
+});
 </script>
 </body>
 </html>
